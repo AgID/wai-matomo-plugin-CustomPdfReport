@@ -2,6 +2,7 @@
 /**
  * This class is a modified copy of
  * https://github.com/matomo-org/matomo/blob/3.14.1/core/ReportRenderer/Pdf.php
+ * aligned to Matomo 5.14.3 (security headers, streaming checks, safe label links).
  * 
  * 
  * Piwik - free/libre analytics platform
@@ -14,6 +15,7 @@ namespace Piwik\Plugins\CustomPdfReport;
 
 use Piwik\Common;
 use Piwik\Filesystem;
+use Piwik\Http\SecurityHeaders;
 use Piwik\NumberFormatter;
 use Piwik\Piwik;
 use Piwik\Plugins\CoreAdminHome\CustomLogo;
@@ -156,19 +158,28 @@ class CustomPdfRenderer extends ReportRenderer
 
     public function sendToBrowserDownload($filename)
     {
+        self::checkStreamingToBrowserIsAllowed();
+
+        // TCPDF writes its own response headers for the body it streams, so ours go out before it
+        SecurityHeaders::sendForDataResponse();
+
         $filename = ReportRenderer::makeFilenameWithExtension($filename, self::PDF_CONTENT_TYPE);
         $this->TCPDF->Output($filename, 'D');
     }
 
     public function sendToBrowserInline($filename)
     {
+        self::checkStreamingToBrowserIsAllowed();
+
+        SecurityHeaders::sendForDataResponse();
+
         $filename = ReportRenderer::makeFilenameWithExtension($filename, self::PDF_CONTENT_TYPE);
         $this->TCPDF->Output($filename, 'I');
     }
 
     public function getRenderedReport()
     {
-        return $this->TCPDF->Output(null, 'S');
+        return $this->TCPDF->Output('', 'S');
     }
 
     public function renderFrontPage($reportTitle, $prettyDate, $description, $reportMetadata, $segment)
@@ -372,13 +383,12 @@ class CustomPdfRenderer extends ReportRenderer
 
         $rowsMetadata = $this->reportRowsMetadata->getRows();
 
+
         // Draw a body of report table
         foreach ($this->report->getRows() as $rowId => $row) {
             $rowMetrics = $row->getColumns();
             $rowMetadata = isset($rowsMetadata[$rowId]) ? $rowsMetadata[$rowId]->getColumns() : array();
-            if (isset($rowMetadata['url'])) {
-                $url = $rowMetadata['url'];
-            }
+            $url = isset($rowMetadata['url']) ? $this->getSafeLinkUrl($rowMetadata['url']) : false;
             foreach ($this->reportColumns as $columnId => $columnName) {
                 // Label column
                 if ($columnId == 'label') {
@@ -387,7 +397,7 @@ class CustomPdfRenderer extends ReportRenderer
                     $posX = $this->TCPDF->GetX();
                     $posY = $this->TCPDF->GetY();
                     if (isset($rowMetrics[$columnId])) {
-                        $text = substr($rowMetrics[$columnId], 0, $this->truncateAfter);
+                        $text = mb_substr((string) $rowMetrics[$columnId], 0, $this->truncateAfter);
                         if ($isLogoDisplayable) {
                             $text = $leftSpacesBeforeLogo . $text;
                         }
@@ -438,6 +448,23 @@ class CustomPdfRenderer extends ReportRenderer
 
             $fill = !$fill;
         }
+    }
+
+    /**
+     * Allow only http(s) links in the PDF (tracked URLs are user provided data).
+     *
+     * @param mixed $url the url from the row metadata
+     * @return string|false the url or false if it is not safe
+     */
+    private function getSafeLinkUrl($url)
+    {
+        if (!is_string($url) || false === filter_var($url, FILTER_VALIDATE_URL)) {
+            return false;
+        }
+
+        $scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
+
+        return in_array($scheme, ['http', 'https'], true) ? $url : false;
     }
 
     private function paintGraph()
